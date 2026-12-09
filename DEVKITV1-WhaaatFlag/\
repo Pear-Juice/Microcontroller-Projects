@@ -1,0 +1,252 @@
+#include <Arduino.h>
+#include "SensorHub.h"
+#include <LiquidCrystal_I2C.h>
+
+LiquidCrystal_I2C lcd(0x27, 16, 2); // I2C address 0x27, 16 column and 2 rows
+int displayRefreshRate = 2000;
+
+SensorHub sensorHub{};
+const int numSensors = 3;
+Sensor sensors[numSensors];
+
+char doc_status_buffer[10] = {' '};
+char doc_upload_buffer[10] = {' '};
+char stage_buffer[10] = {' '};
+
+
+//GENERAL
+int frame = 0;
+
+bool rebelPinState = false;
+bool govPinState = false;
+bool usbPinState = false;
+
+bool prevRebelPinState = false;
+bool prevGovPinState = false;
+bool prevUsbPinState = false;
+
+int rebelPinStateCount = 0;
+int govPinStateCount = 0;
+int usbPinStateCount = 0;
+
+//PINS
+const int rebelButtonPin = 10;
+const int govButtonPin = 11;
+const int usbSwitchPin = 12;
+
+//GAME VARS
+bool deviceActive = false;
+bool lockDeactivated = false;
+
+bool rebelButtonPressed = false;
+bool govButtonPressed = false;
+bool usbSwitchState = false;
+
+int state = 0;
+int rebelPoints = 0;
+int govPoints = 0;
+
+int score = 0;
+int battleFrame = 0;
+int maxBattleFrame = 10;
+
+int stage = 0;
+int stageTriggerMillis = 0;
+
+int documentIndex = 0;
+const int numDocuments = 8;
+int documentIDs[8] = {15764, 65345, 84768, 25478, 92837, 33374, 92213, 54368};
+int documentStatus[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+
+
+void createCTFHub();
+void setLCDStr(char* str, int row = 0, int col = 0, bool clear = true);
+void setLCDInt(int val, int row = 0, int col = 0, bool clear = true);
+
+
+void setup() {
+  Serial.begin(9600);
+  pinMode(rebelButtonPin, INPUT_PULLUP);
+  pinMode(govButtonPin, INPUT_PULLUP);
+  pinMode(usbSwitchPin, INPUT_PULLUP);
+
+  delay(1500);
+
+  Serial.println("Setup Sensor Hub");
+  sensorHub.setup();
+
+  Serial.println("");
+  Serial.println("Setup CTF");
+  createCTFHub();
+
+  lcd.init(); // initialize the lcd
+  lcd.backlight();
+  setLCDStr("Err..", 0, 0);
+}
+
+void createCTFHub() {
+  sensors[0] = {"DocStatus", SensorDataType::INTEGER};
+  sensors[1] = {"DocUpload", SensorDataType::INTEGER};
+  sensors[2] = {"Stage", SensorDataType::INTEGER};
+
+  sensorHub.createHub("CTF", sensors, numSensors);
+}
+/*
+void sendData() {
+  if (frame % 100000 == 0) {
+    sensorHub.intToData(state_buffer, state);
+    sensors[0].data = state_buffer;
+
+    sensorHub.intToData(stage_buffer, stage);
+    sensors[1].data = stage_buffer;
+
+    sensorHub.pushData("CTF", sensors, numSensors);
+    //Serial.println("Send data");
+  }
+}*/
+
+void processSensors() {
+  rebelPinState = !digitalRead(rebelButtonPin);
+  govPinState = !digitalRead(govButtonPin);
+  usbPinState = digitalRead(usbSwitchPin);
+  
+  if (rebelPinState && !prevRebelPinState) {
+    rebelButtonPressed = true;
+  } else {
+    rebelButtonPressed = false;
+  }
+
+  if (govPinState && !prevGovPinState) {
+    govButtonPressed = true;
+  } else {
+    govButtonPressed = false;
+  }
+
+  usbSwitchState = usbPinState;
+
+  prevRebelPinState = rebelPinState;
+  prevGovPinState = govPinState;
+  prevUsbPinState = usbPinState;
+}
+
+void updateState() {
+  if (frame % 50 == 0) {
+    if (usbSwitchState) {
+      state = 1;
+      Serial.println(battleFrame);
+      battleFrame += 1;
+
+      if (battleFrame >= maxBattleFrame) {
+        state = 2;
+        Serial.println("Battle Finished!");
+        Serial.print("Uploading doc...");
+        Serial.println(documentIDs[documentIndex]);
+        
+        int result = 0;
+        if (score >= 0) result = 1;
+        if (score < 0) result = 2;
+
+        documentStatus[documentIndex] = result;
+
+        if (result == 1) {
+          Serial.println("Document upload successful");
+        }
+        if (result == 2) {
+          Serial.println("Document upload failed");
+        }
+
+        if (documentIndex < numDocuments) {
+          documentIndex += 1;
+        }
+      }
+    }
+    else {
+      state = 0;
+      rebelPoints = 0;
+      govPoints = 0;
+      score = 0;
+      battleFrame = 0;
+      Serial.println("State 0");
+    }
+  }
+}
+
+void processPoints() {
+  if (!usbSwitchState) return;
+
+  if (rebelButtonPressed) {
+    rebelPoints ++;
+  }
+
+  if (govButtonPressed) {
+    govPoints ++;
+  }
+
+  score = rebelPoints - govPoints;
+  Serial.print(battleFrame);
+  Serial.print(") Doc: ");
+  Serial.print(documentIDs[documentIndex]);
+  Serial.print(" ");
+  Serial.print("R: ");
+  Serial.print(rebelPoints);
+  Serial.print(" G: ");
+  Serial.print(govPoints);
+  Serial.print(" T: ");
+  Serial.println(score);
+}
+
+
+void updateDisplay() {
+  if (frame % 10 == 0) {
+    if (state == 0) {
+      setLCDStr("USB Required", 0, 0);
+    } else if (state == 1) {
+      setLCDStr("Device active!", 0, 0);
+      setLCDStr("R:", 1, 0, false);
+      setLCDInt(rebelPoints, 1,2, false);
+
+      setLCDStr("G:", 1, 10, false);
+      setLCDInt(govPoints, 1,12, false);
+    } else if (state == 2) {
+      setLCDStr("Uploading...");
+    } else if (state == 3) {
+      setLCDStr("Upload finised!");
+    }
+  }
+}
+
+void loop() {
+  frame ++;
+  
+  if (state == 0 || state == 1) {
+    processSensors();
+    processPoints();
+    updateState();
+  }
+  else if (state == 2) {
+    //processStage();
+  }
+
+  updateDisplay();
+  //sendData();
+  
+  //Serial.print(digitalRead(12));
+  //Serial.print(", ");
+  //Serial.println(digitalRead(10));
+  //setLCDStr("Hello World!", 0, 0);
+  delay(10);
+}
+
+void setLCDStr(char* str, int row, int col, bool clear) {
+  if (clear) lcd.clear();
+
+  lcd.setCursor(col,row); //Defining positon to write from first column,first row .
+  lcd.print(str);
+}
+
+void setLCDInt(int val, int row, int col, bool clear) {
+  if (clear) lcd.clear();
+
+  lcd.setCursor(col,row); //Defining positon to write from first column,first row .
+  lcd.print(val);
+}
